@@ -75,6 +75,7 @@ Crossy is a cross-medium media discovery engine. Enter a movie, album, game, boo
 │   │       └── webauthn/options/route.ts
 │   ├── components/
 │   │   ├── layout/Navbar.tsx
+│   │   ├── analytics/GoogleAnalytics.tsx  # GA4 loader and SPA page views
 │   │   ├── search/SearchBar.tsx    # Autocomplete with debounce and cache
 │   │   ├── results/               # ResultsGrid, MediaCard, MediaTypeSection, Skeleton
 │   │   ├── auth/SocialSignInButtons.tsx
@@ -109,6 +110,7 @@ Crossy is a cross-medium media discovery engine. Enter a movie, album, game, boo
 │       ├── mailer.ts              # Gmail SMTP email sender
 │       ├── trace.ts               # Server-Timing instrumentation
 │       ├── analytics.ts           # Search query logging
+│       ├── gtag.ts                # GA4 page view and event helpers
 │       ├── interactions.ts        # Client-side event logging
 │       ├── favorites.ts           # Client-side favorites API
 │       └── webauthnChallengeStore.ts  # Redis-backed WebAuthn challenges
@@ -278,6 +280,15 @@ Authentication uses JWT sessions, so no database session table is needed. OAuth 
 | `GOOGLE_ID` / `GOOGLE_SECRET`       | Google OAuth credentials                 |
 | `GMAIL_USER` / `GMAIL_APP_PASSWORD` | Gmail SMTP credentials for email sending |
 | `NEXT_PUBLIC_APP_URL`                 | Public app URL for email links           |
+| `NEXT_PUBLIC_GA_MEASUREMENT_ID`       | GA4 measurement ID (e.g. `G-XXXXXXXXXX`); analytics stays disabled when unset |
+
+## Analytics
+
+Google Analytics 4 is enabled when `NEXT_PUBLIC_GA_MEASUREMENT_ID` is set to a GA4 measurement ID (e.g. `G-XXXXXXXXXX`). When the variable is unset, no analytics script is loaded.
+
+- `src/components/analytics/GoogleAnalytics.tsx` loads `gtag.js` and sends a `page_view` on initial load and on every client-side route change.
+- `src/lib/gtag.ts` exposes `pageview()` and `trackEvent()` for custom events.
+- Search submissions and suggestion selections send a GA4 `search` event with a `search_term` parameter.
 
 ## Getting Started
 

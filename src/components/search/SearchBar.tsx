@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Search, Loader2 } from "lucide-react";
+import { trackEvent } from "@/lib/gtag";
 
 interface Suggestion {
   id: string;
@@ -121,12 +122,17 @@ export default function SearchBar() {
     if (!trimmed || pending) return;
     setPending(true);
     setShowSuggestions(false);
+    trackEvent("search", { search_term: trimmed, source: "search_bar" });
     router.push(`/search/${encodeURIComponent(trimmed)}`);
   };
 
   const selectSuggestion = (suggestion: Suggestion) => {
     setShowSuggestions(false);
     setPending(true);
+    trackEvent("search", {
+      search_term: suggestion.title,
+      source: "suggestion",
+    });
     router.push(`/search/${encodeURIComponent(suggestion.title)}`);
   };
 

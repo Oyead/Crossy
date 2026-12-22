@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 import { Providers } from "./providers";
 import Navbar from "../components/layout/Navbar";
+import { GoogleAnalytics } from "../components/analytics/GoogleAnalytics";
 
 export const metadata: Metadata = {
   title: "Crossy - Find your next favorite movie, show, game, or book",
@@ -74,6 +75,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" suppressHydrationWarning>
       <body className="min-h-screen flex flex-col">
+        <GoogleAnalytics />
         <Providers>
           <Navbar />
           <main className="flex-1 mx-auto w-full max-w-6xl px-4">{children}</main>
