@@ -3,10 +3,10 @@ import type { MediaResult } from '../integrations/MediaSearchProvider';
 import { getCachedJson, setCachedJson, normalizeQuery, CACHE_VERSION, CACHE_TTL } from '../../lib/cache';
 import { embedText } from '../context/embed';
 import { planQuery } from './queryPlan';
-import { lookupSuggestedTitles } from './directLookup';
+import { lookupSuggestedForType } from './directLookup';
 import {
   fetchLiteralByType,
-  groupSuggestedByType,
+  fetchLiteralForType,
   searchCategory,
   interleaveCategories,
   type CategoryResult,
@@ -40,10 +40,6 @@ function isFallbackPlan(query: string, plan: QueryPlan): boolean {
     plan.description === query &&
     MEDIA_TYPES.every((type) => (plan.suggestions[type]?.length ?? 0) === 0)
   );
-}
-
-function emptyLiteralByType(): Map<MediaType, MediaResult[]> {
-  return new Map(MEDIA_TYPES.map((type) => [type, []]));
 }
 
 function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -85,35 +81,39 @@ export async function runSearch(
   const { plan, cached: planCached } = await planQuery(query, timings);
   callbacks.onPlan?.(plan, planCached);
 
-  const [literalByType, suggested, queryEmbedding] = await Promise.all([
-    fetchLiteralByType(query, timings),
-    withDeadline(
-      lookupSuggestedTitles(plan, timings),
-      LOOKUP_DEADLINE_MS,
-      { items: [], suggestedKeys: new Set<string>() }
-    ),
-    timed(timings, 'embed:query', () => embedText(plan.description, 'query')).catch(
-      () => null
-    ),
-  ]);
-
-  const suggestedByType = groupSuggestedByType(suggested.items);
   const fallback = isFallbackPlan(query, plan);
-  const effectiveLiteralByType =
-    plan.intent === 'title' ? literalByType : emptyLiteralByType();
-  const ctx = {
-    query,
-    plan,
-    queryEmbedding,
-    literalByType: effectiveLiteralByType,
-    suggestedByType,
-    suggestedKeys: suggested.suggestedKeys,
-    timings,
-  };
+  const wantLiteral = plan.intent === 'title' || fallback;
+
+  const queryEmbeddingPromise = timed(timings, 'embed:query', () =>
+    embedText(plan.description, 'query')
+  ).catch(() => null);
 
   const categories = await Promise.all(
     MEDIA_TYPES.map((type) =>
-      searchCategory(type, ctx).then((category) => {
+      (async () => {
+        const [literal, suggested, queryEmbedding] = await Promise.all([
+          wantLiteral
+            ? fetchLiteralForType(type, query, timings)
+            : Promise.resolve([] as MediaResult[]),
+          withDeadline(
+            lookupSuggestedForType(type, plan.suggestions[type] ?? [], timings),
+            LOOKUP_DEADLINE_MS,
+            { items: [], suggestedKeys: new Set<string>() }
+          ),
+          queryEmbeddingPromise,
+        ]);
+
+        const ctx = {
+          query,
+          plan,
+          queryEmbedding,
+          literalByType: new Map([[type, literal]]),
+          suggestedByType: new Map([[type, suggested.items]]),
+          suggestedKeys: suggested.suggestedKeys,
+          timings,
+        };
+        return searchCategory(type, ctx);
+      })().then((category) => {
         callbacks.onCategory?.(category);
         return category;
       })

@@ -153,6 +153,20 @@ export async function fetchLiteralByType(
   return byType;
 }
 
+export async function fetchLiteralForType(
+  type: MediaType,
+  query: string,
+  timings?: Timings
+): Promise<MediaResult[]> {
+  const name = PROVIDER_NAME[type];
+  const provider = providerRegistry.get(name);
+  if (!provider) return [];
+  const results = await timed(timings, `provider:${name}`, () =>
+    guardedProviderSearch(name, provider, query)
+  ).catch(() => [] as MediaResult[]);
+  return results.filter((r) => r.type === type);
+}
+
 export function groupSuggestedByType(
   items: MediaResult[]
 ): Map<MediaType, MediaResult[]> {

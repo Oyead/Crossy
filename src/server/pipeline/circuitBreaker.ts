@@ -67,7 +67,25 @@ async function writeSuccessAndCache(
   }
 }
 
+const inFlightSearches = new Map<string, Promise<MediaResult[]>>();
+
 export async function guardedProviderSearch(
+  name: string,
+  provider: MediaSearchProvider,
+  query: string
+): Promise<MediaResult[]> {
+  const flightKey = `${name.toLowerCase()}:${normalizeQuery(query)}`;
+  const existing = inFlightSearches.get(flightKey);
+  if (existing) return existing;
+
+  const promise = runGuardedProviderSearch(name, provider, query).finally(() => {
+    inFlightSearches.delete(flightKey);
+  });
+  inFlightSearches.set(flightKey, promise);
+  return promise;
+}
+
+async function runGuardedProviderSearch(
   name: string,
   provider: MediaSearchProvider,
   query: string

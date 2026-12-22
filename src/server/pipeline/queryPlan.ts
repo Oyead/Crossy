@@ -5,8 +5,8 @@ import { getCachedJson, setCachedJson, normalizeQuery, CACHE_VERSION } from '../
 import { timed, type Timings } from '../../lib/trace';
 
 const PLAN_CACHE_TTL = 6 * 60 * 60;
-const PLAN_TIMEOUT_MS = 3500;
-const PLAN_WAIT_MS = 6000;
+const PLAN_TIMEOUT_MS = 2500;
+const PLAN_WAIT_MS = 4000;
 
 export const MEDIA_TYPES = ['movie', 'tv', 'music', 'book', 'game'] as const;
 export type MediaType = (typeof MEDIA_TYPES)[number];
@@ -87,6 +87,8 @@ export async function planQuery(
       taskLabel: 'query-plan',
       task: 'general',
       timeoutMs: PLAN_TIMEOUT_MS,
+      maxAttempts: 1,
+      groqModel: 'openai/gpt-oss-20b',
     })
   );
 

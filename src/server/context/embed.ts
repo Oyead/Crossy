@@ -30,6 +30,7 @@ const EMBEDDING_MAX_INPUT_CHARS = positiveInt(
 const GEMINI_EMBEDDING_ENDPOINT =
   "https://generativelanguage.googleapis.com/v1beta/models";
 const GEMINI_COOLDOWN_KEY = "embed:cooldown:gemini";
+const GEMINI_BATCH_MAX_REQUESTS = 100;
 
 function positiveInt(value: string | undefined, fallback: number): number {
   const parsed = Number(value);
@@ -321,4 +322,155 @@ export async function embedText(
 
   inFlight.set(cacheKey, promise);
   return promise;
+}
+
+async function geminiBatchEmbed(
+  texts: string[],
+  kind: EmbeddingKind
+): Promise<Array<number[] | null>> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new EmbeddingRequestError("GEMINI_API_KEY is not set");
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), EMBEDDING_TIMEOUT_MS);
+  try {
+    const response = await fetch(
+      `${GEMINI_EMBEDDING_ENDPOINT}/${encodeURIComponent(
+        EMBEDDING_MODEL
+      )}:batchEmbedContents?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          requests: texts.map((text) => ({
+            model: `models/${EMBEDDING_MODEL}`,
+            content: { parts: [{ text }] },
+            taskType: taskTypeFor(kind),
+            outputDimensionality: EMBEDDING_DIMS,
+          })),
+        }),
+        signal: controller.signal,
+      }
+    );
+
+    const body = await response.text();
+    if (!response.ok) {
+      const parsed = parseGeminiError(response.status, body);
+      throw new EmbeddingRequestError(parsed.message, {
+        status: response.status,
+        quota: parsed.quota,
+        retryAfterMs: parseRetryAfterMs(response.headers.get("retry-after")),
+      });
+    }
+
+    const payload = JSON.parse(body) as {
+      embeddings?: Array<{ values?: number[] }>;
+    };
+    const embeddings = payload.embeddings ?? [];
+    return texts.map((_, index) => {
+      const values = embeddings[index]?.values;
+      return Array.isArray(values) && values.length > 0 ? values : null;
+    });
+  } catch (error) {
+    if (error instanceof EmbeddingRequestError) throw error;
+    throw new EmbeddingRequestError(
+      error instanceof Error ? error.message : String(error)
+    );
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function embedTextsBatch(
+  texts: string[],
+  kind: EmbeddingKind = "document"
+): Promise<Array<number[] | null>> {
+  const provider = getActiveProvider();
+  if (!provider || texts.length === 0) return texts.map(() => null);
+
+  const inputs = texts.map((text) =>
+    typeof text === "string"
+      ? text.trim().slice(0, EMBEDDING_MAX_INPUT_CHARS)
+      : ""
+  );
+  const keys = inputs.map((input) =>
+    input ? embeddingCacheKey(provider, kind, input) : ""
+  );
+
+  const uniqueMissKeys = Array.from(
+    new Set(keys.filter((key) => Boolean(key)))
+  );
+  const cachedValues = uniqueMissKeys.length
+    ? await redis.mget<Array<number[] | string | null>>(uniqueMissKeys)
+    : [];
+  const cachedByKey = new Map<string, number[]>();
+  const missKeys: string[] = [];
+  const missTexts: string[] = [];
+  uniqueMissKeys.forEach((key, index) => {
+    const value = cachedValues[index];
+    if (Array.isArray(value)) {
+      cachedByKey.set(key, value);
+    } else if (typeof value === "string") {
+      try {
+        const parsed = JSON.parse(value);
+        if (Array.isArray(parsed)) cachedByKey.set(key, parsed as number[]);
+      } catch {}
+    }
+    if (!cachedByKey.has(key)) {
+      missKeys.push(key);
+      const firstIndex = keys.indexOf(key);
+      missTexts.push(inputs[firstIndex]);
+    }
+  });
+
+  const results = new Map<string, number[] | null>();
+  cachedByKey.forEach((vector, key) => {
+    if (vector.length === provider.dims) results.set(key, vector);
+  });
+
+  if (missKeys.length > 0 && !(await isCoolingDown())) {
+    for (let offset = 0; offset < missTexts.length; offset += GEMINI_BATCH_MAX_REQUESTS) {
+      const chunkTexts = missTexts.slice(offset, offset + GEMINI_BATCH_MAX_REQUESTS);
+      const chunkKeys = missKeys.slice(offset, offset + GEMINI_BATCH_MAX_REQUESTS);
+      try {
+        const vectors = await geminiBatchEmbed(chunkTexts, kind);
+        const writes: Array<[string, number[]]> = [];
+        vectors.forEach((vector, index) => {
+          if (vector && vector.length === provider.dims) {
+            results.set(chunkKeys[index], vector);
+            writes.push([chunkKeys[index], vector]);
+          }
+        });
+        if (writes.length > 0) {
+          await Promise.all(
+            writes.map(([key, vector]) => writeCachedEmbedding(key, vector))
+          );
+          await clearCooldown();
+        }
+      } catch (error) {
+        if (error instanceof EmbeddingRequestError && error.quota) {
+          const cooldownMs = Math.max(
+            EMBED_QUOTA_COOLDOWN_MS,
+            error.retryAfterMs ?? 0
+          );
+          await setCooldown(cooldownMs);
+          console.error(
+            `[embed] ${provider.name} batch quota exhausted - embeddings paused for ${Math.round(
+              cooldownMs / 1000
+            )}s`
+          );
+        } else {
+          console.error(
+            "[embed] Batch embedding failed:",
+            error instanceof Error ? error.message : error
+          );
+        }
+        break;
+      }
+    }
+  }
+
+  return keys.map((key) => (key ? (results.get(key) ?? null) : null));
 }

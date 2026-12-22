@@ -1,7 +1,7 @@
 import type { QueryPlan } from '../ai/schemas';
 import type { MediaResult } from '../integrations/MediaSearchProvider';
 import { normalizeTitle } from './candidateSearch';
-import { embedText } from '../context/embed';
+import { embedTextsBatch } from '../context/embed';
 import { timed, type Timings } from '../../lib/trace';
 
 export interface ScoredSignals {
@@ -143,26 +143,6 @@ export function qualitySignal(item: MediaResult): number {
   return clamp01(rating + (item.coverImage ? 0.05 : 0));
 }
 
-const EMBED_CONCURRENCY = 4;
-const GLOBAL_EMBED_LIMIT = 8;
-let activeEmbeds = 0;
-const embedWaiters: Array<() => void> = [];
-
-async function acquireEmbedSlot(): Promise<void> {
-  if (activeEmbeds < GLOBAL_EMBED_LIMIT) {
-    activeEmbeds++;
-    return;
-  }
-  await new Promise<void>((resolve) => embedWaiters.push(resolve));
-  activeEmbeds++;
-}
-
-function releaseEmbedSlot(): void {
-  activeEmbeds--;
-  const next = embedWaiters.shift();
-  if (next) next();
-}
-
 export async function batchEmbedItems(
   items: MediaResult[],
   timings?: Timings
@@ -174,27 +154,14 @@ export async function batchEmbedItems(
   }
 
   const entries = Array.from(uniqueTexts.entries());
-  const embeddings = new Map<string, number[] | null>();
-  let cursor = 0;
-
-  const worker = async () => {
-    while (cursor < entries.length) {
-      const [key, text] = entries[cursor++];
-      await acquireEmbedSlot();
-      try {
-        const vector = await embedText(text, 'document');
-        embeddings.set(key, vector);
-      } finally {
-        releaseEmbedSlot();
-      }
-    }
-  };
-
-  await timed(timings, 'embed:items', () =>
-    Promise.all(
-      Array.from({ length: Math.min(EMBED_CONCURRENCY, entries.length) }, () => worker())
+  const vectors = await timed(timings, 'embed:items', () =>
+    embedTextsBatch(
+      entries.map(([, text]) => text),
+      'document'
     )
   );
+  const embeddings = new Map<string, number[] | null>();
+  entries.forEach(([key], index) => embeddings.set(key, vectors[index] ?? null));
   return embeddings;
 }
 

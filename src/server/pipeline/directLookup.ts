@@ -129,6 +129,25 @@ export interface SuggestedLookupResult {
   suggestedKeys: Set<string>;
 }
 
+export async function lookupSuggestedForType(
+  type: MediaType,
+  titles: string[],
+  timings?: Timings
+): Promise<SuggestedLookupResult> {
+  const resolved = await timed(timings, 'lookup:all', () =>
+    Promise.all(titles.map((title) => lookupOne(type, title, timings)))
+  );
+
+  const items: MediaResult[] = [];
+  const suggestedKeys = new Set<string>();
+  for (const item of resolved) {
+    if (!item) continue;
+    items.push(item);
+    suggestedKeys.add(`${item.provider}:${normalizeTitle(item.title)}`);
+  }
+  return { items, suggestedKeys };
+}
+
 export async function lookupSuggestedTitles(
   plan: QueryPlan,
   timings?: Timings

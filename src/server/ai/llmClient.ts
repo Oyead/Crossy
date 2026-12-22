@@ -43,7 +43,7 @@ const DEFAULT_MODELS: Record<LlmProviderName, string> = {
 const DEFAULT_ORDERS: Record<LlmTask, LlmProviderName[]> = {
   candidates: ["groq", "gemini", "openrouter"],
   rank: ["gemini", "groq", "openrouter"],
-  general: ["gemini", "groq", "openrouter"],
+  general: ["groq", "openrouter", "gemini"],
 };
 
 function readNumberEnv(name: string, fallback?: number): number | undefined {
@@ -447,7 +447,8 @@ async function runWithRetry(
   apiKey: string,
   model: string,
   prompt: string,
-  timeoutMs: number
+  timeoutMs: number,
+  maxAttempts = 2
 ): Promise<string> {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -455,7 +456,7 @@ async function runWithRetry(
     } catch (error) {
       const errorClass = classifyError(error);
       if (errorClass === "quota" || errorClass === "config") throw error;
-      if (attempt >= 1) throw error;
+      if (attempt >= maxAttempts - 1) throw error;
       const retryAfterMs = getRetryAfterMs(error);
       if (retryAfterMs !== null && retryAfterMs > MAX_RETRY_WAIT_MS) {
         throw error;
@@ -470,6 +471,8 @@ export interface GenerateTextOptions {
   taskLabel: string;
   task?: LlmTask;
   timeoutMs?: number;
+  maxAttempts?: number;
+  groqModel?: string;
 }
 
 export interface GenerateTextResult {
@@ -514,6 +517,8 @@ async function runFallback({
   taskLabel,
   task,
   timeoutMs,
+  maxAttempts,
+  groqModel,
 }: GenerateTextOptions & {
   task: LlmTask;
   timeoutMs: number;
@@ -547,7 +552,8 @@ async function runFallback({
       continue;
     }
 
-    const model = resolveModel(name, task);
+    const model =
+      name === "groq" && groqModel ? groqModel : resolveModel(name, task);
     const startedAt = Date.now();
     await recordBudget(name);
 
@@ -557,7 +563,8 @@ async function runFallback({
         apiKey,
         model,
         prompt,
-        timeoutMs
+        timeoutMs,
+        maxAttempts
       );
       const latencyMs = Date.now() - startedAt;
       await clearCooldown(name);
