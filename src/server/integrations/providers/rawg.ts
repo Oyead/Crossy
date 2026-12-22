@@ -4,6 +4,10 @@ import { fetchWithTimeout } from '../fetchWithTimeout';
 const RAWG_API_KEY = process.env.RAWG_API_KEY;
 const RAWG_API_URL = 'https://api.rawg.io/api';
 
+if (!RAWG_API_KEY) {
+  console.warn('[rawg] RAWG_API_KEY is not set; game search disabled');
+}
+
 export class RawgProvider implements MediaSearchProvider {
   async search(query: string): Promise<MediaResult[]> {
     if (!RAWG_API_KEY) return [];

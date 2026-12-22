@@ -30,6 +30,18 @@ export const mediaRecommendationSchema = z.object({
   ),
 });
 
+export const queryPlanSchema = z.object({
+  intent: z.enum(['title', 'vibe']),
+  description: z.string().min(1),
+  suggestions: z.object({
+    movie: z.array(z.string()),
+    tv: z.array(z.string()),
+    music: z.array(z.string()),
+    book: z.array(z.string()),
+    game: z.array(z.string()),
+  }),
+});
+
 export const mediaSummarySchema = z.object({
   summary: z.string(),
   keyPoints: z.array(z.string()),
@@ -40,3 +52,4 @@ export type MediaCandidate = z.infer<typeof mediaCandidateSchema>;
 export type MediaSearchResult = z.infer<typeof mediaSearchResultSchema>;
 export type MediaRecommendation = z.infer<typeof mediaRecommendationSchema>['recommendations'][0];
 export type MediaSummary = z.infer<typeof mediaSummarySchema>;
+export type QueryPlan = z.infer<typeof queryPlanSchema>;

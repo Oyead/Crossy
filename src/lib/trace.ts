@@ -5,17 +5,19 @@ export interface Timings {
 
 export function createTimings(): Timings {
   const spans: Record<string, number> = {};
+  let labelSeq = 0;
 
   return {
     async time<T>(name: string, fn: () => Promise<T> | T): Promise<T> {
       const start = performance.now();
-      console.time(`[search] ${name}`);
+      const label = `[search] ${name}#${++labelSeq}`;
+      console.time(label);
       try {
         return await fn();
       } finally {
         const ms = Math.round(performance.now() - start);
         spans[name] = (spans[name] ?? 0) + ms;
-        console.timeEnd(`[search] ${name}`);
+        console.timeEnd(label);
       }
     },
     toHeader(): string {

@@ -3,10 +3,10 @@ import { MediaSearchProvider, MediaResult } from '../integrations/MediaSearchPro
 import { deserialize, normalizeQuery, PROVIDER_CACHE_TTL, CACHE_VERSION } from '../../lib/cache';
 import { compactMediaResults } from './candidateSearch';
 
-const FAILURE_THRESHOLD = 2;
-const WINDOW_SECONDS = 30 * 60;
-const EMPTY_RESULT_TTL = 60;
-const PROBE_COOLDOWN_SECONDS = 60;
+const FAILURE_THRESHOLD = 3;
+const WINDOW_SECONDS = 5 * 60;
+const EMPTY_RESULT_TTL = 30;
+const PROBE_COOLDOWN_SECONDS = 15;
 
 function cbKey(name: string): string {
   return `cb:${name.toLowerCase()}`;

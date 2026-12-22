@@ -179,6 +179,7 @@ interface VectorRecallOptions {
   limit?: number;
   excludeKeys?: Set<string>;
   distanceThreshold?: number;
+  mediaType?: string;
 }
 
 export async function recallItemsByVector(
@@ -195,6 +196,7 @@ export async function recallItemsByVector(
     FROM "Media"
     WHERE embedding IS NOT NULL
       AND "embeddingVersion" = ${EMBEDDING_VERSION}
+      ${options.mediaType ? Prisma.sql`AND "mediaType" = ${options.mediaType}` : Prisma.empty}
     ORDER BY embedding <=> ${vectorLiteral}::vector
     LIMIT ${limit * 3}
   `;

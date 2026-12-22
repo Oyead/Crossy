@@ -2,8 +2,8 @@ import { Suspense } from "react";
 import LiveSearchResults from "@/components/results/LiveSearchResults";
 import ResultsSkeleton from "@/components/results/ResultsSkeleton";
 import SearchBar from "@/components/search/SearchBar";
-import { getCurrentUserId } from "@/lib/auth";
-import { processMediaQueryFastPhase } from "@/server/pipeline/mediaPipeline";
+import { fastTitlePreview } from "@/server/pipeline/searchEngine";
+import { planQuery } from "@/server/pipeline/queryPlan";
 import { createTimings } from "@/lib/trace";
 
 function EmptyState() {
@@ -111,20 +111,16 @@ async function SearchResults({ query }: { query: string }) {
   const timings = createTimings();
 
   return timings.time('total', async () => {
-    const authPromise = timings.time('auth', () => getCurrentUserId()).catch((error) => {
-      console.error("[search] Failed to resolve user:", error);
-      return null;
-    });
+    const { plan } = await planQuery(query, timings);
+    console.log(`[search] "${query}" plan: ${plan.intent} (${timings.toHeader()})`);
 
-    const phase = await processMediaQueryFastPhase(query, timings, authPromise);
-    console.log(`[search] "${query}" fast phase: ${timings.toHeader()}`);
-
-    if (phase.results.length === 0) return <EmptyState />;
+    const initialResults =
+      plan.intent === "title" ? await fastTitlePreview(query, timings) : [];
     return (
       <LiveSearchResults
         query={query}
-        initialResults={phase.results}
-        partial={phase.partial}
+        initialResults={initialResults}
+        partial={true}
       />
     );
   });

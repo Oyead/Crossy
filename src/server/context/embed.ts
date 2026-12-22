@@ -162,6 +162,10 @@ const geminiProvider: EmbeddingProvider = {
 
 let loggedUnsupportedProvider = false;
 
+if (EMBEDDING_PROVIDER === 'gemini' && !process.env.GEMINI_API_KEY) {
+  console.warn('[embed] GEMINI_API_KEY is not set; embeddings disabled');
+}
+
 function getActiveProvider(): EmbeddingProvider | null {
   if (EMBEDDING_PROVIDER === "gemini") return geminiProvider;
   if (!loggedUnsupportedProvider) {

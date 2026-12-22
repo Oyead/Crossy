@@ -4,6 +4,10 @@ import { fetchWithTimeout } from '../fetchWithTimeout';
 const TMDB_API_KEY = process.env.TMDB_API_KEY;
 const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
 
+if (!TMDB_API_KEY) {
+  console.warn('[tmdb] TMDB_API_KEY is not set; movie and TV search disabled');
+}
+
 const MOVIE_GENRES: Record<number, string> = {
   28: 'Action',
   12: 'Adventure',
