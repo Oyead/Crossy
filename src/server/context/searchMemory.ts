@@ -10,17 +10,21 @@ import { ensureMediaEmbedding, mediaRowToResult } from "./itemVectors";
 import { hasEmbeddedQueries } from "./embeddingAvailability";
 import { normalizeGenres } from "../integrations/tagMap";
 import type { MediaResult } from "../integrations/MediaSearchProvider";
+import { timed, type Timings } from "../../lib/trace";
 
 const SIMILARITY_DISTANCE_THRESHOLD = 0.8;
 const RECALL_LIMIT = 3;
 const PERSIST_RESULT_LIMIT = 20;
 
 export async function recallSimilarQueryMedia(
-  query: string
+  query: string,
+  timings?: Timings,
+  embeddingPromise?: Promise<number[] | null>
 ): Promise<MediaResult[]> {
   try {
     if (!(await hasEmbeddedQueries())) return [];
-    const embedding = await embedText(query, "query");
+    const embedding = await (embeddingPromise ??
+      timed(timings, 'embed', () => embedText(query, "query")));
     if (!embedding) return [];
 
     const vectorLiteral = toVectorLiteral(embedding);

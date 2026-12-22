@@ -9,6 +9,7 @@ import {
   toVectorLiteral,
 } from "./embed";
 import { hasEmbeddedMedia } from "./embeddingAvailability";
+import { timed, type Timings } from "../../lib/trace";
 
 const ITEM_RECALL_LIMIT = 16;
 const ITEM_SIMILARITY_DISTANCE_THRESHOLD = 0.82;
@@ -209,10 +210,15 @@ export async function recallItemsByVector(
 }
 
 /** True cross-medium semantic search over item descriptions. */
-export async function recallItemsByQuery(query: string): Promise<MediaResult[]> {
+export async function recallItemsByQuery(
+  query: string,
+  timings?: Timings,
+  embeddingPromise?: Promise<number[] | null>
+): Promise<MediaResult[]> {
   try {
     if (!(await hasEmbeddedMedia())) return [];
-    const embedding = await embedText(query, "query");
+    const embedding = await (embeddingPromise ??
+      timed(timings, 'embed', () => embedText(query, "query")));
     if (!embedding || embedding.length !== EMBEDDING_DIMS) return [];
     const matches = await recallItemsByVector(toVectorLiteral(embedding));
     if (matches.length > 0) {

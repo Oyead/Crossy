@@ -6,6 +6,7 @@ import type { MediaCandidate } from '../ai/schemas';
 import { guardedProviderSearch } from './circuitBreaker';
 import { Timings, timed } from '../../lib/trace';
 import {
+  getCachedJson,
   getCachedJsonMany,
   setCachedJson,
   setCachedJsonAndDelete,
@@ -16,10 +17,13 @@ import {
 } from '../../lib/cache';
 import { recallSimilarQueryMedia, persistSearchMemoryAsync } from '../context/searchMemory';
 import { recallItemsByQuery, backfillUnembeddedMediaAsync } from '../context/itemVectors';
+import { hasEmbeddedQueries, hasEmbeddedMedia } from '../context/embeddingAvailability';
+import { embedText } from '../context/embed';
 import { recallCoClickedItems } from './collaborative';
 import { normalizeGenres } from '../integrations/tagMap';
-import type { UserSearchSignal } from '../context/userSignal';
+import { getUserSearchSignal, type UserSearchSignal } from '../context/userSignal';
 import { recordCache } from '../../lib/cacheMetrics';
+import { runAfter } from '../../lib/background';
 
 function cacheKey(query: string): string {
   return `${CACHE_VERSION}:search:${normalizeQuery(query)}`;
@@ -33,6 +37,7 @@ export function fullCacheKey(query: string, personalization?: UserSearchSignal):
 
 const SEARCH_DEADLINE_MS = 10_000;
 const RANK_BUDGET_MS = 4_500;
+const PROVIDER_DEADLINE_MS = 1_500;
 
 function withDeadline<T>(
   promise: Promise<T>,
@@ -103,6 +108,33 @@ function cheapSort(results: any[]): any[] {
   });
 }
 
+const SOURCE_RANK: Record<string, number> = {
+  tmdb: 4,
+  itunes: 3,
+  rawg: 2,
+  openlibrary: 1,
+};
+
+export function heuristicRank(query: string, results: any[]): any[] {
+  const key = normalizeTitle(query);
+  const score = (r: any): number => {
+    const title = normalizeTitle(String(r.title ?? ''));
+    let points = 0;
+    if (key && title === key) points += 1000;
+    else if (key && title.startsWith(key)) points += 400;
+    else if (key && title.includes(key)) points += 150;
+    if (typeof r.rating === 'number') points += r.rating * 10;
+    points += SOURCE_RANK[String(r.provider ?? '').toLowerCase()] ?? 0;
+    if (r.coverImage) points += 5;
+    return points;
+  };
+  return [...dedupeMediaResults(results)].sort((a, b) => {
+    const diff = score(b) - score(a);
+    if (diff !== 0) return diff;
+    return String(a.title).localeCompare(String(b.title));
+  });
+}
+
 function semanticOrder(results: any[]): any[] {
   return [...results];
 }
@@ -118,6 +150,36 @@ function compactDescription(text: any): string {
   const cut = t.slice(0, 320);
   const lastEnd = Math.max(cut.lastIndexOf('.'), cut.lastIndexOf('!'), cut.lastIndexOf('?'));
   return lastEnd > 60 ? cut.slice(0, lastEnd + 1) : cut;
+}
+
+async function fetchProvidersWithDeadline(
+  query: string,
+  timings?: Timings
+): Promise<any[]> {
+  const entries = providerRegistry.getAllWithNames();
+  const buckets: any[][] = entries.map(() => []);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const settledAll = Promise.all(
+    entries.map(({ name, provider }, index) =>
+      guardedProviderSearch(name, provider, query)
+        .then((results) => {
+          buckets[index] = results;
+        })
+        .catch(() => {})
+    )
+  );
+
+  await timed(timings, 'providers', () =>
+    Promise.race([
+      settledAll,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, PROVIDER_DEADLINE_MS);
+      }),
+    ])
+  );
+  if (timer) clearTimeout(timer);
+  runAfter(() => settledAll);
+  return buckets.flat();
 }
 
 export async function processMediaQueryFast(
@@ -139,20 +201,139 @@ export async function processMediaQueryFast(
   if (cachedFull) return cachedFull;
   if (cachedFast) return cachedFast;
 
-  const results = await timed(timings, 'providers', async () => {
-    const batches = await Promise.all(
-      providerRegistry.getAllWithNames().map(({ name, provider }) =>
-        guardedProviderSearch(name, provider, query)
-      )
-    );
-    return batches.flat();
-  });
-
+  const results = await fetchProvidersWithDeadline(query, timings);
   const deduped = dedupeMediaResults(results);
   const sorted = cheapSort(deduped);
 
-  await timed(timings, 'cache:write', () => setCachedJson(providerKey, sorted, PROVIDER_CACHE_TTL));
+  runAfter(() => setCachedJson(providerKey, sorted, PROVIDER_CACHE_TTL));
   return sorted;
+}
+
+export interface FastPhaseResult {
+  results: any[];
+  partial: boolean;
+}
+
+const enrichmentInFlight = new Set<string>();
+
+export async function runFullPipeline(
+  query: string,
+  personalization: UserSearchSignal | undefined,
+  fast: any[]
+): Promise<any[]> {
+  const candidateKey = `${CACHE_VERSION}:candidates:${normalizeQuery(query)}`;
+  const cachedCandidates = await getCachedJson<MediaCandidate[]>(candidateKey);
+  const candidatesPromise = generateCandidatesWithAi(query, cachedCandidates);
+  const semanticPromise = createSemanticRecall(query);
+  const aiResultsPromise = timed(undefined, 'gemini:candidates', () =>
+    generateAndHydrateCandidates(query, candidatesPromise, fast)
+  );
+
+  const { results: merged } = await mergeMediaQueryResults(
+    query,
+    fast,
+    undefined,
+    aiResultsPromise,
+    semanticPromise
+  );
+  if (merged.length === 0) return fast;
+  return rankMergedResults(query, merged, undefined, personalization);
+}
+
+function scheduleFullEnrichment(
+  query: string,
+  personalizationPromise: Promise<UserSearchSignal | undefined>,
+  fast: any[]
+): void {
+  runAfter(async () => {
+    const personalization = await personalizationPromise;
+    const key = fullCacheKey(query, personalization);
+    if (enrichmentInFlight.has(key)) return;
+    enrichmentInFlight.add(key);
+    try {
+      await runFullPipeline(query, personalization, fast);
+    } finally {
+      enrichmentInFlight.delete(key);
+    }
+  });
+}
+
+export async function processMediaQueryFastPhase(
+  query: string,
+  timings?: Timings,
+  authPromise?: Promise<string | null>
+): Promise<FastPhaseResult> {
+  const fullKey = cacheKey(query);
+  const providerKey = `providers:${fullKey}`;
+
+  const [userId, [cachedFull, cachedProviders]] = await timed(
+    timings,
+    'cache:checks',
+    () =>
+      Promise.all([
+        authPromise ?? Promise.resolve(null),
+        getCachedJsonMany<any[]>([fullKey, providerKey]),
+      ])
+  );
+
+  if (cachedFull && cachedFull.length > 0) {
+    recordCache('hit', 'ranked');
+    return { results: diversifyRanked(cachedFull), partial: false };
+  }
+
+  if (userId) {
+    const userKey = `${CACHE_VERSION}:search:u${userId}:${normalizeQuery(query)}`;
+    const cachedUser = await getCachedJson<any[]>(userKey);
+    if (cachedUser && cachedUser.length > 0) {
+      recordCache('hit', 'ranked');
+      return { results: diversifyRanked(cachedUser), partial: false };
+    }
+  }
+  recordCache('miss', 'ranked');
+
+  const providers = cachedProviders ?? (await fetchProvidersWithDeadline(query, timings));
+  const quick = heuristicRank(query, providers);
+  if (!cachedProviders) {
+    runAfter(() => setCachedJson(providerKey, quick, PROVIDER_CACHE_TTL));
+  }
+
+  const personalizationPromise = userId
+    ? getUserSearchSignal(userId, query).catch((error) => {
+        console.error('[search] Failed to load user signal:', error);
+        return undefined;
+      })
+    : Promise.resolve(undefined);
+
+  scheduleFullEnrichment(query, personalizationPromise, quick);
+  return { results: quick, partial: true };
+}
+
+function createSemanticRecall(
+  query: string,
+  timings?: Timings
+): Promise<[any[], any[]]> {
+  return (async () => {
+    const [hasQueries, hasMedia] = await Promise.all([
+      hasEmbeddedQueries(),
+      hasEmbeddedMedia(),
+    ]);
+    if (!hasQueries && !hasMedia) return [[], []] as [any[], any[]];
+    const embeddingPromise = timed(timings, 'embed', () =>
+      embedText(query, 'query')
+    );
+    return Promise.all([
+      hasQueries
+        ? timed(timings, 'memory:recall', () =>
+            recallSimilarQueryMedia(query, timings, embeddingPromise)
+          )
+        : Promise.resolve([]),
+      hasMedia
+        ? timed(timings, 'vector:recall', () =>
+            recallItemsByQuery(query, timings, embeddingPromise)
+          )
+        : Promise.resolve([]),
+    ]) as Promise<[any[], any[]]>;
+  })();
 }
 
 export async function mergeMediaQueryResults(
@@ -162,12 +343,7 @@ export async function mergeMediaQueryResults(
   aiResultsPromise?: Promise<any[]>,
   semanticPromise?: Promise<[any[], any[]]>
 ): Promise<{ results: any[] }> {
-  const semanticRecall =
-    semanticPromise ??
-    Promise.all([
-      timed(timings, 'memory:recall', () => recallSimilarQueryMedia(query)),
-      timed(timings, 'vector:recall', () => recallItemsByQuery(query)),
-    ]);
+  const semanticRecall = semanticPromise ?? createSemanticRecall(query, timings);
 
   const [aiResults, [memoryResults, vectorResults], cfResults] = await Promise.all([
     aiResultsPromise ??
@@ -227,7 +403,9 @@ export async function rankMergedResults(
     (results) => {
       const rankedResults = results.filter((r) => typeof r.confidence === 'number');
       if (rankedResults.length > 0) {
-        void setCachedJsonAndDelete(resultKey, rankedResults, CACHE_TTL, `fast:${cacheKey(query)}`);
+        runAfter(() =>
+          setCachedJsonAndDelete(resultKey, rankedResults, CACHE_TTL, `fast:${cacheKey(query)}`)
+        );
         persistSearchMemoryAsync(query, toPersistable(rankedResults));
       }
       return results;
@@ -269,10 +447,7 @@ export async function processMediaQuery(
   if (remainingMs <= 0) return cachedProviders ?? [];
 
   const candidatesPromise = generateCandidatesWithAi(query, cachedCandidates);
-  const semanticPromise = Promise.all([
-    timed(timings, 'memory:recall', () => recallSimilarQueryMedia(query)),
-    timed(timings, 'vector:recall', () => recallItemsByQuery(query)),
-  ]);
+  const semanticPromise = createSemanticRecall(query, timings);
   const fast = await processMediaQueryFast(query, timings, cachedFull, cachedProviders);
   const aiResultsPromise = timed(timings, 'gemini:candidates', () =>
     generateAndHydrateCandidates(query, candidatesPromise, fast)

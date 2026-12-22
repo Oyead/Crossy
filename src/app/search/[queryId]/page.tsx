@@ -1,10 +1,9 @@
 import { Suspense } from "react";
-import ResultsGrid from "@/components/results/ResultsGrid";
+import LiveSearchResults from "@/components/results/LiveSearchResults";
 import ResultsSkeleton from "@/components/results/ResultsSkeleton";
 import SearchBar from "@/components/search/SearchBar";
 import { getCurrentUserId } from "@/lib/auth";
-import { getUserSearchSignal, type UserSearchSignal } from "@/server/context/userSignal";
-import { processMediaQuery } from "@/server/pipeline/mediaPipeline";
+import { processMediaQueryFastPhase } from "@/server/pipeline/mediaPipeline";
 import { createTimings } from "@/lib/trace";
 
 function EmptyState() {
@@ -111,19 +110,22 @@ export default async function Page({ params }: { params: { queryId: string } }) 
 async function SearchResults({ query }: { query: string }) {
   const timings = createTimings();
 
-  let personalization: UserSearchSignal | undefined;
-  try {
-    const userId = await getCurrentUserId();
-    if (userId) {
-      personalization = await getUserSearchSignal(userId, query);
-    }
-  } catch (error) {
-    console.error("[search] Failed to load user signal:", error);
-  }
+  return timings.time('total', async () => {
+    const authPromise = timings.time('auth', () => getCurrentUserId()).catch((error) => {
+      console.error("[search] Failed to resolve user:", error);
+      return null;
+    });
 
-  const results = await processMediaQuery(query, timings, personalization);
-  console.log(`[search] "${query}" complete: ${timings.toHeader()}`);
+    const phase = await processMediaQueryFastPhase(query, timings, authPromise);
+    console.log(`[search] "${query}" fast phase: ${timings.toHeader()}`);
 
-  if (results.length === 0) return <EmptyState />;
-  return <ResultsGrid results={results} query={query} />;
+    if (phase.results.length === 0) return <EmptyState />;
+    return (
+      <LiveSearchResults
+        query={query}
+        initialResults={phase.results}
+        partial={phase.partial}
+      />
+    );
+  });
 }

@@ -29,6 +29,7 @@
     "@types/nodemailer": "^8.0.1",
     "@upstash/ratelimit": "^2.0.0",
     "@upstash/redis": "^1.31.0",
+    "@vercel/functions": "^4.0.7",
     "axios": "^1.18.1",
     "bcryptjs": "^3.0.3",
     "class-variance-authority": "^0.7.0",
