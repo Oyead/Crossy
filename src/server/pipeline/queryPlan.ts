@@ -69,11 +69,11 @@ export async function planQuery(
         intent: validated.data.intent,
         description: validated.data.description.trim(),
         suggestions: {
-          movie: validated.data.suggestions.movie.slice(0, 6),
-          tv: validated.data.suggestions.tv.slice(0, 6),
-          music: validated.data.suggestions.music.slice(0, 6),
-          book: validated.data.suggestions.book.slice(0, 6),
-          game: validated.data.suggestions.game.slice(0, 6),
+          movie: validated.data.suggestions.movie.slice(0, 8),
+          tv: validated.data.suggestions.tv.slice(0, 8),
+          music: validated.data.suggestions.music.slice(0, 8),
+          book: validated.data.suggestions.book.slice(0, 8),
+          game: validated.data.suggestions.game.slice(0, 8),
         },
       };
     } catch {

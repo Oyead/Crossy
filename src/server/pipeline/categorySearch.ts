@@ -3,7 +3,7 @@ import type { MediaResult } from '../integrations/MediaSearchProvider';
 import { providerRegistry } from '../integrations/registry';
 import { guardedProviderSearch } from './circuitBreaker';
 import { dedupeMediaResults, normalizeTitle } from './candidateSearch';
-import { recallItemsByVector } from '../context/itemVectors';
+import { recallItemsByContent, recallItemsByVector } from '../context/itemVectors';
 import { toVectorLiteral } from '../context/embed';
 import { batchEmbedItems, itemKey, scoreItems, type ScoredMediaResult } from './scoring';
 import { timed, type Timings } from '../../lib/trace';
@@ -83,20 +83,26 @@ export async function searchCategory(
   type: MediaType,
   ctx: CategorySearchContext
 ): Promise<CategoryResult> {
-  const vectorMatches = ctx.queryEmbedding
+  const recallMatches = ctx.queryEmbedding
     ? await timed(ctx.timings, `vector:${type}`, () =>
         recallItemsByVector(toVectorLiteral(ctx.queryEmbedding!), {
           mediaType: type,
           limit: 12,
           distanceThreshold: 0.9,
         })
-      ).catch(() => [])
-    : [];
+      )
+        .then((matches) => matches.map((m) => m.result))
+        .catch(() => [] as MediaResult[])
+    : ctx.plan.intent === 'vibe'
+      ? await timed(ctx.timings, `content:${type}`, () =>
+          recallItemsByContent(ctx.plan.description, type)
+        ).catch(() => [] as MediaResult[])
+      : [];
 
   const candidates = dedupeMediaResults([
     ...(ctx.suggestedByType.get(type) ?? []),
     ...(ctx.literalByType.get(type) ?? []),
-    ...vectorMatches.map((m) => m.result),
+    ...recallMatches,
   ]);
 
   const itemEmbeddings = await batchEmbedItems(candidates, ctx.timings);

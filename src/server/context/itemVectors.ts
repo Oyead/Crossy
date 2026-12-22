@@ -211,6 +211,78 @@ export async function recallItemsByVector(
     .map((row) => ({ result: mediaRowToResult(row), distance: Number(row.distance) }));
 }
 
+const CONTENT_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'about', 'like', 'into',
+  'your', 'you', 'are', 'was', 'were', 'has', 'have', 'not', 'but', 'all', 'can',
+  'its', 'their', 'them', 'some', 'more', 'very', 'just', 'feel', 'feels', 'feeling',
+  'want', 'looking', 'something', 'media', 'movie', 'movies', 'show', 'shows',
+  'music', 'song', 'songs', 'book', 'books', 'game', 'games', 'vibe', 'vibes',
+]);
+
+function contentTokens(text: string): string[] {
+  return Array.from(
+    new Set(
+      text
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((token) => token.length > 2 && !CONTENT_STOPWORDS.has(token))
+    )
+  );
+}
+
+function contentTextOf(md: Record<string, unknown>): string {
+  return [
+    typeof md.overview === 'string' ? md.overview : '',
+    typeof md.description === 'string' ? md.description : '',
+    ...stringArray(md.genres),
+    ...stringArray(md.subjects),
+    ...stringArray(md.tags),
+    ...stringArray(md.themes),
+    ...stringArray(md.moods),
+    ...stringArray(md.creators),
+  ]
+    .join(' ')
+    .toLowerCase();
+}
+
+/**
+ * Lexical recall over stored item descriptions, genres, themes, and moods —
+ * deliberately excluding titles — for when embeddings are unavailable.
+ */
+export async function recallItemsByContent(
+  description: string,
+  mediaType: string,
+  limit = 12
+): Promise<MediaResult[]> {
+  const tokens = contentTokens(description).slice(0, 8);
+  if (tokens.length === 0) return [];
+  try {
+    const patterns = tokens.map((token) => `%${token}%`);
+    const rows = await prisma.$queryRaw<EmbeddedMediaRow[]>`
+      SELECT id, "externalId", title, "mediaType", "sourceApi", "posterUrl", metadata
+      FROM "Media"
+      WHERE "mediaType" = ${mediaType}
+        AND metadata::text ILIKE ANY(ARRAY[${Prisma.join(patterns)}]::text[])
+      ORDER BY "updatedAt" DESC
+      LIMIT 80
+    `;
+    const scored = rows
+      .map((row) => {
+        const content = contentTextOf((row.metadata ?? {}) as Record<string, unknown>);
+        const overlap = tokens.filter((token) => content.includes(token)).length;
+        return { row, overlap };
+      })
+      .filter((entry) => entry.overlap > 0)
+      .sort((a, b) => b.overlap - a.overlap)
+      .slice(0, limit);
+    return scored.map(({ row }) => mediaRowToResult(row));
+  } catch (error) {
+    console.error('[itemVectors] recallItemsByContent failed:', error);
+    return [];
+  }
+}
+
 /** True cross-medium semantic search over item descriptions. */
 export async function recallItemsByQuery(
   query: string,

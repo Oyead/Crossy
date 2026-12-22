@@ -1,4 +1,5 @@
 import type { QueryPlan } from '../ai/schemas';
+import type { MediaResult } from '../integrations/MediaSearchProvider';
 import { getCachedJson, setCachedJson, normalizeQuery, CACHE_VERSION, CACHE_TTL } from '../../lib/cache';
 import { embedText } from '../context/embed';
 import { planQuery } from './queryPlan';
@@ -11,7 +12,7 @@ import {
   type CategoryResult,
 } from './categorySearch';
 import { timed, type Timings } from '../../lib/trace';
-import { MEDIA_TYPES } from './queryPlan';
+import { MEDIA_TYPES, type MediaType } from './queryPlan';
 import { normalizeTitle } from './candidateSearch';
 
 const RESULT_CACHE_TTL = CACHE_TTL;
@@ -32,6 +33,17 @@ export interface SearchOutcome {
 
 function resultCacheKey(query: string): string {
   return `${CACHE_VERSION}:v2:search:${normalizeQuery(query)}`;
+}
+
+function isFallbackPlan(query: string, plan: QueryPlan): boolean {
+  return (
+    plan.description === query &&
+    MEDIA_TYPES.every((type) => (plan.suggestions[type]?.length ?? 0) === 0)
+  );
+}
+
+function emptyLiteralByType(): Map<MediaType, MediaResult[]> {
+  return new Map(MEDIA_TYPES.map((type) => [type, []]));
 }
 
 function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -86,11 +98,14 @@ export async function runSearch(
   ]);
 
   const suggestedByType = groupSuggestedByType(suggested.items);
+  const fallback = isFallbackPlan(query, plan);
+  const effectiveLiteralByType =
+    plan.intent === 'title' ? literalByType : emptyLiteralByType();
   const ctx = {
     query,
     plan,
     queryEmbedding,
-    literalByType,
+    literalByType: effectiveLiteralByType,
     suggestedByType,
     suggestedKeys: suggested.suggestedKeys,
     timings,
@@ -105,9 +120,7 @@ export async function runSearch(
     )
   );
 
-  const ttl = plan.description === query && plan.intent === 'vibe'
-    ? PARTIAL_RESULT_CACHE_TTL
-    : RESULT_CACHE_TTL;
+  const ttl = fallback ? PARTIAL_RESULT_CACHE_TTL : RESULT_CACHE_TTL;
   await setCachedJson(cacheKey, { plan, categories }, ttl);
 
   return {

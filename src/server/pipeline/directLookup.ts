@@ -8,6 +8,7 @@ import { timed, type Timings } from '../../lib/trace';
 import { MEDIA_TYPES, type MediaType } from './queryPlan';
 
 const LOOKUP_CACHE_TTL = 24 * 60 * 60;
+const LOOKUP_MISS_TTL = 5 * 60;
 const ITUNES_MAX_PER_MINUTE = 18;
 
 const PROVIDER_NAME: Record<MediaType, string> = {
@@ -111,7 +112,11 @@ async function lookupOne(
       guardedProviderSearch(providerName, provider, title)
     );
     const best = pickBestMatch(results, title, type);
-    await setCachedJson(cacheKey, best ? { found: true, item: best } : { found: false }, LOOKUP_CACHE_TTL);
+    await setCachedJson(
+      cacheKey,
+      best ? { found: true, item: best } : { found: false },
+      best ? LOOKUP_CACHE_TTL : LOOKUP_MISS_TTL
+    );
     return best;
   } finally {
     providerLimit.release();
